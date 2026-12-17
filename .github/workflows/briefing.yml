@@ -21,7 +21,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.11"
           cache: pip
           cache-dependency-path: .github/workflows/briefing.yml
 
@@ -34,30 +34,39 @@ jobs:
       - name: Install
         run: |
           pip install edge-tts feedparser
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install transformers
+          pip install torch==2.3.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install "transformers==4.41.2" "numpy<2"
 
-      - name: Niqqud probe
+      - name: Niqqud self-test (turns niqqud on only if it works)
         continue-on-error: true
         run: |
           python - <<'EOF'
+          import os, re
           from transformers import AutoModel, AutoTokenizer
           name = "dicta-il/dictabert-large-char-menaked"
           tok = AutoTokenizer.from_pretrained(name)
           model = AutoModel.from_pretrained(name, trust_remote_code=True)
           model.eval()
-          out = model.predict(["בוקר טוב! הנה מה שחשוב לדעת היום.", "הקבינט התכנס לדיון."], tok)
-          print("TYPE", type(out))
-          print("REPR", repr(out)[:3000])
-          import inspect
-          print("SIG", inspect.signature(model.predict))
+          src = ["בוקר טוב! הנה מה שחשוב לדעת היום.", "הקבינט התכנס לדיון חירום בצפון."]
+          out = model.predict(src, tok)
+          print("OUT", out)
+          strip = lambda s: re.sub(r"\s+", " ", re.sub(r"[\u0591-\u05C7]", "", s)).strip()
+          ok = all(isinstance(o, str) for o in out) \
+              and [strip(o) for o in out] == [strip(s) for s in src] \
+              and all(re.search(r"[\u05B0-\u05BC]", o) for o in out)
+          print("NIQQUD_OK", ok)
+          if ok:
+              with open(os.environ["GITHUB_ENV"], "a") as f:
+                  f.write("NIQQUD=1\n")
           EOF
 
       - name: Build briefing
         env:
           PAGES_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
-          NIQQUD: "0"
-        run: python briefing.py
+        run: |
+          export NIQQUD="${NIQQUD:-0}"
+          echo "niqqud: $NIQQUD"
+          python briefing.py
 
       - name: Publish
         run: |

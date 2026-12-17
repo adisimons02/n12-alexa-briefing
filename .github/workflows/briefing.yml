@@ -37,9 +37,26 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install transformers
 
+      - name: Niqqud probe
+        continue-on-error: true
+        run: |
+          python - <<'EOF'
+          from transformers import AutoModel, AutoTokenizer
+          name = "dicta-il/dictabert-large-char-menaked"
+          tok = AutoTokenizer.from_pretrained(name)
+          model = AutoModel.from_pretrained(name, trust_remote_code=True)
+          model.eval()
+          out = model.predict(["בוקר טוב! הנה מה שחשוב לדעת היום.", "הקבינט התכנס לדיון."], tok)
+          print("TYPE", type(out))
+          print("REPR", repr(out)[:3000])
+          import inspect
+          print("SIG", inspect.signature(model.predict))
+          EOF
+
       - name: Build briefing
         env:
           PAGES_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          NIQQUD: "0"
         run: python briefing.py
 
       - name: Publish

@@ -46,18 +46,27 @@ SECTIONS = [
      "feeds": ["https://rcs.mako.co.il/rss/news-military.xml",
                "https://rcs.mako.co.il/rss/news-israel.xml"]},
     {"intro": "בטכנולוגיה", "max": 2, "desc": False,
-     "feeds": ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=he&gl=IL&ceid=IL:he"]},
+     "feeds": ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=he&gl=IL&ceid=IL:he",
+               gnews('"בינה מלאכותית" OR הייטק OR סטארטאפ')],
+     "must": ["בינה מלאכותית", "AI", "OpenAI", "GPT", "ChatGPT", "אפל", "גוגל", "מטא", "מיקרוסופט",
+              "אנבידיה", "אמזון", "טסלה", "סמסונג", "אייפון", "סמארטפון", "הייטק", "סטארט", "סייבר",
+              "טכנולוג", "רובוט", "שבב", "צ'יפ", "אפליקצי", "וואטסאפ", "מודל"]},
     {"intro": "במכבי חיפה", "max": 2, "desc": False,
      "feeds": [gnews('"מכבי חיפה" כדורגל')], "must": ["מכבי חיפה", "הירוקים"],
      "not": ["כדורסל", "יורוליג"]},
     {"intro": "בליגת האלופות", "max": 2, "desc": False,
      "feeds": [gnews('"ליגת האלופות" כדורגל')], "must": ["ליגת האלופות", "צ'מפיונס"],
-     "not": ["כדורסל", "נשים"]},
+     "not": ["כדורסל", "נשים", "FIBA", "פיב\"א", "BCL", "וירטוס", "פרדוביצה", "טנריפה", "מאלגה",
+             "חולון", "יורוליג", "יורוקאפ", "כדוריד", "כדורעף"]},
     {"intro": "ב-NBA", "max": 1, "desc": False,
      "feeds": [gnews('דני אבדיה')], "must": ["אבדיה"]},
     {"intro": "ובעצב", "max": 2, "desc": False,
      "feeds": [gnews('"הלך לעולמו" OR "הלכה לעולמה"')],
      "must": ["הלך לעולמו", "הלכה לעולמה", "נפטר", "נפטרה"],
+     # well-known people only: the title must also say who they were
+     "must2": ["שחקן", "שחקנית", "זמר", "זמרת", "כוכב", "כוכבת", "אגדת", "מנחה", "סופר", "סופרת",
+               "במאי", "השר", "ח\"כ", "ראש הממשלה", "נשיא", "כדורגלן", "מאמן", "אמן", "אמנית",
+               "יוצר", "יוצרת", "מלחין", "עיתונאי", "שדרן", "קומיקאי", "רמטכ\"ל", "האלוף", "חתן פרס", "כלת פרס"],
      "not": ["תאונ", "נרצח", "נרצחה", "נדקר", "ירי", "טבע", "נהרג", "נהרגה", "פיגוע"]},
     {"intro": "בתחבורה", "max": 1, "desc": False,
      "feeds": [gnews('"רכבת ישראל" שיבושים OR תקלה OR השבתה')], "must": ["רכבת"]},
@@ -97,7 +106,7 @@ def similar(a: str, b: str) -> bool:
 
 def fetch_section(sec, now, taken):
     items = []
-    for url in sec["feeds"]:
+    for rank, url in enumerate(sec["feeds"]):
         parsed = feedparser.parse(url, agent=UA)
         print(f"[{sec['intro']}] {url[:90]} status={parsed.get('status')} entries={len(parsed.entries)}")
         for e in parsed.entries:
@@ -110,13 +119,16 @@ def fetch_section(sec, now, taken):
                 continue
             if sec.get("must") and not any(k in title for k in sec["must"]):
                 continue
+            if sec.get("must2") and not any(k in title for k in sec["must2"]):
+                continue
             if any(k in title for k in sec.get("not", [])):
                 continue
             if any(similar(title, t) for t in taken) or any(similar(title, i["title"]) for i in items):
                 continue
             desc = short_desc(e.get("summary", "")) if sec.get("desc") and "news.google.com" not in url else ""
-            items.append({"title": title, "desc": desc, "when": when})
-    items.sort(key=lambda i: i["when"] or now, reverse=True)
+            items.append({"title": title, "desc": desc, "when": when, "rank": rank})
+    # Earlier feeds in the list win (e.g. politics/security before general Israel news), then newest first.
+    items.sort(key=lambda i: (i["rank"], -(i["when"] or now).timestamp()))
     items = items[: sec["max"]]
     taken.extend(i["title"] for i in items)
     return items

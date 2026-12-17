@@ -82,9 +82,12 @@ def clean(text: str) -> str:
 
 
 def strip_source(title: str, url: str) -> str:
-    # Google News titles end with " - <source>".
-    if "news.google.com" in url and " - " in title:
-        title = title.rsplit(" - ", 1)[0]
+    # Google News titles end with " - <source>" (sometimes " - <section> - <source>").
+    if "news.google.com" in url:
+        for _ in range(2):
+            head, sep, tail = title.rpartition(" - ")
+            if sep and len(tail) <= 25:
+                title = head
     return title.strip()
 
 
@@ -177,7 +180,8 @@ def build_script() -> str:
             its = items[:limit] if limit else items
             lines = []
             for i in its:
-                s = i["title"].rstrip(".") + "."
+                s = i["title"].rstrip(".")
+                s += "" if s[-1:] in "?!" else "."
                 if with_desc and i["desc"] and i["desc"] not in i["title"]:
                     s += " " + i["desc"]
                 lines.append(s)

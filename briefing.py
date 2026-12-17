@@ -141,9 +141,9 @@ def fetch_section(sec, now, taken):
     return items
 
 
-WEATHER_CODES = [((0,), "בהיר"), ((1, 2), "מעונן חלקית"), ((3,), "מעונן"), ((45, 48), "ערפילי"),
-                 (tuple(range(51, 68)), "גשום"), (tuple(range(71, 78)), "מושלג"),
-                 (tuple(range(80, 83)), "עם ממטרים"), ((95, 96, 99), "עם סופות רעמים")]
+WEATHER_CODES = [((0,), "יהיה בהיר"), ((1, 2), "יהיה מעונן חלקית"), ((3,), "יהיה מעונן"), ((45, 48), "יהיה ערפל"),
+                 (tuple(range(51, 68)), "צפוי גשם"), (tuple(range(71, 78)), "צפוי שלג"),
+                 (tuple(range(80, 83)), "צפויים ממטרים"), ((95, 96, 99), "צפויות סופות רעמים")]
 
 
 def weather() -> str:
@@ -156,10 +156,13 @@ def weather() -> str:
         tmax, tmin = round(d["temperature_2m_max"][0]), round(d["temperature_2m_min"][0])
         rain, code = d["precipitation_probability_max"][0] or 0, d["weathercode"][0]
         sky = next((w for codes, w in WEATHER_CODES if code in codes), "")
-        line = f"ומזג האוויר בבאר שבע: {sky}, בין {tmin} ל-{tmax} מעלות."
+        line = "ומזג האוויר בבאר שבע."
+        if sky:
+            line += f" היום {sky}."
+        line += f" הטמפרטורות בין {tmin} ל-{tmax} מעלות."
         if rain >= 30:
-            line += f" סיכוי לגשם של {rain} אחוז, כדאי לקחת מטריה."
-        return line.replace(": ,", ":")
+            line += f" יש סיכוי של {rain} אחוז לגשם. כדאי לקחת מטריה."
+        return line
     except Exception as exc:  # weather is a nice-to-have
         print("weather failed:", exc)
         return ""
@@ -202,13 +205,28 @@ def build_script() -> str:
     while body and sum(len(b) for b in body) > MAX_CHARS:
         body.pop()  # last resort: drop the lowest-priority section
 
-    intro = f"בוקר טוב! הנה מה שחשוב לדעת היום, יום {WEEKDAYS[today.weekday()]}, {today.day} ב{MONTHS[today.month - 1]}."
+    intro = f"בוקר טוב! הנה מה שחשוב לדעת היום. יום {WEEKDAYS[today.weekday()]} ה-{today.day} ב{MONTHS[today.month - 1]}."
     parts = [intro] + body
     w = weather()
     if w:
         parts.append(w)
     parts.append("זהו להבוקר. שיהיה לך יום מעולה!")
     return "\n\n".join(parts)
+
+
+def speechify(text: str) -> str:
+    """Make the text easier to say: short sentences instead of commas/colons/dashes, no quote marks."""
+    out = []
+    for para in text.split("\n\n"):
+        p = re.sub(r'(?<![\u05D0-\u05EA])"|"(?![\u05D0-\u05EA])', "", para)  # keep gershayim (או"ם), drop quotes
+        p = p.replace("״", "").replace("“", "").replace("”", "")
+        p = re.sub(r"\s*[,:;]\s+", ". ", p)       # comma/colon -> full stop
+        p = re.sub(r"\s+[-–—]\s+", ". ", p)        # " - " -> full stop
+        p = re.sub(r"([.!?])\s*\.", r"\1", p)     # no doubled punctuation
+        p = re.sub(r"\.{2,}", ".", p)
+        p = re.sub(r"\s{2,}", " ", p).strip()
+        out.append(p)
+    return "\n\n".join(out)
 
 
 def add_niqqud(text: str) -> str:
@@ -251,7 +269,8 @@ def main():
     now_utc = dt.datetime.now(dt.timezone.utc)
     stamp = now_utc.strftime("%Y%m%d-%H%M")
     name = f"briefing-{stamp}.mp3"
-    spoken = add_niqqud(script) if NIQQUD else script
+    spoken = speechify(script)
+    spoken = add_niqqud(spoken) if NIQQUD else spoken
     print("----- spoken (with niqqud) -----\n" + spoken)
     asyncio.run(synthesize(spoken, os.path.join(DOCS, "audio", name)))
 

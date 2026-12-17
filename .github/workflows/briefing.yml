@@ -50,7 +50,8 @@ jobs:
           src = ["בוקר טוב! הנה מה שחשוב לדעת היום.", "הקבינט התכנס לדיון חירום בצפון."]
           out = model.predict(src, tok)
           print("OUT", out)
-          strip = lambda s: re.sub(r"\s+", " ", re.sub(r"[\u0591-\u05C7]", "", s)).strip()
+          # vocalized text drops some vav/yod (ktiv haser), so compare without them
+          strip = lambda s: re.sub(r"\s+", " ", re.sub(r"[\u0591-\u05C7\u05D5\u05D9]", "", s)).strip()
           ok = all(isinstance(o, str) for o in out) \
               and [strip(o) for o in out] == [strip(s) for s in src] \
               and all(re.search(r"[\u05B0-\u05BC]", o) for o in out)

@@ -19,10 +19,12 @@ import feedparser
 
 # N12 / mako news feeds, tried in order. Override with the FEED_URLS env var (comma separated).
 DEFAULT_FEEDS = [
-    "https://rcs.mako.co.il/rss/31750a2610f26110VgnVCM1000005201000aRCRD.xml",
-    "https://rcs.mako.co.il/rss/news-israel.xml",
-    "https://rcs.mako.co.il/rss/news-military.xml",
+    "https://rcs.mako.co.il/rss/news-israel.xml",    # בארץ
+    "https://rcs.mako.co.il/rss/news-military.xml",  # פוליטי-ביטחוני
+    "https://rcs.mako.co.il/rss/news-world.xml",     # בעולם
+    "https://rcs.mako.co.il/rss/news-money.xml",     # כלכלה
 ]
+PER_FEED = int(os.environ.get("PER_FEED", "3"))  # cap per section so the mix stays varied
 VOICE = os.environ.get("VOICE", "he-IL-AvriNeural")  # or he-IL-HilaNeural (female)
 MAX_ITEMS = int(os.environ.get("MAX_ITEMS", "8"))
 MAX_DESC_CHARS = 220
@@ -51,26 +53,26 @@ def first_sentence(text: str, limit: int) -> str:
 
 def fetch_items():
     feeds = [u.strip() for u in os.environ.get("FEED_URLS", "").split(",") if u.strip()] or DEFAULT_FEEDS
+    now = dt.datetime.now(dt.timezone.utc)
     seen, items = set(), []
     for url in feeds:
         parsed = feedparser.parse(url, agent="Mozilla/5.0 (n12-alexa-briefing)")
         print(f"feed {url}: status={parsed.get('status')} entries={len(parsed.entries)}")
+        picked = []
         for e in parsed.entries:
             title = clean(e.get("title", ""))
             if not title or title in seen:
                 continue
-            seen.add(title)
             ts = e.get("published_parsed") or e.get("updated_parsed")
             when = dt.datetime(*ts[:6], tzinfo=dt.timezone.utc) if ts else None
-            items.append({"title": title, "desc": e.get("summary", ""), "when": when})
-        if len(items) >= MAX_ITEMS:
-            break
-    # Newest first; keep only the last ~24 hours when dates are available.
-    now = dt.datetime.now(dt.timezone.utc)
-    dated = [i for i in items if i["when"]]
-    if dated:
-        recent = [i for i in dated if now - i["when"] < dt.timedelta(hours=24)]
-        items = sorted(recent or dated, key=lambda i: i["when"], reverse=True)
+            if when and now - when > dt.timedelta(hours=24):
+                continue  # skip anything older than a day
+            seen.add(title)
+            picked.append({"title": title, "desc": e.get("summary", ""), "when": when})
+        picked.sort(key=lambda i: i["when"] or now, reverse=True)
+        items.extend(picked[:PER_FEED])
+    # Newest first across all sections.
+    items.sort(key=lambda i: i["when"] or now, reverse=True)
     return items[:MAX_ITEMS]
 
 

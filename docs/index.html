@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head><meta charset="utf-8"><title>תדריך N12 לאלקסה</title></head>
+<body style="font-family:sans-serif;max-width:640px;margin:2rem auto">
+<h1>תדריך N12 לאלקסה</h1>
+<p>ההקלטה של היום:</p>
+<audio id="a" controls></audio>
+<pre id="s" style="white-space:pre-wrap"></pre>
+<script>
+fetch('feed.json',{cache:'no-store'}).then(r=>r.json()).then(f=>{document.getElementById('a').src=f.streamUrl;}).catch(()=>{});
+fetch('script.txt',{cache:'no-store'}).then(r=>r.text()).then(t=>{document.getElementById('s').textContent=t;}).catch(()=>{});
+</script>
+</body>
+</html>

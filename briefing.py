@@ -21,7 +21,9 @@ from zoneinfo import ZoneInfo
 
 import feedparser
 
-VOICE = os.environ.get("VOICE", "he-IL-AvriNeural")  # or he-IL-HilaNeural (female)
+VOICE = os.environ.get("VOICE", "he-IL-HilaNeural")  # female; male alternative: he-IL-AvriNeural
+RATE = os.environ.get("RATE", "-4%")  # a touch slower sounds more natural
+NIQQUD = os.environ.get("NIQQUD", "1") == "1"
 # Hebrew TTS reads roughly 13-14 characters a second, so ~1,450 characters of news + intro/weather ≈ 2 minutes.
 MAX_CHARS = int(os.environ.get("MAX_CHARS", "1450"))
 TZ = ZoneInfo("Asia/Jerusalem")
@@ -42,25 +44,25 @@ def gnews(query: str) -> str:
 # Sections in reading order. Each: intro phrase, feeds, max items, whether to read a short summary,
 # optional keywords a title must contain, optional words that disqualify a title.
 SECTIONS = [
-    {"intro": "בביטחון ובפוליטיקה", "max": 3, "desc": True,
+    {"intro": "נתחיל עם ביטחון ופוליטיקה.", "max": 3, "desc": True,
      "feeds": ["https://rcs.mako.co.il/rss/news-military.xml",
                "https://rcs.mako.co.il/rss/news-israel.xml"]},
-    {"intro": "בטכנולוגיה", "max": 2, "desc": False,
+    {"intro": "ובעולם הטכנולוגיה:", "max": 2, "desc": False,
      "feeds": ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=he&gl=IL&ceid=IL:he",
                gnews('"בינה מלאכותית" OR הייטק OR סטארטאפ')],
      "must": ["בינה מלאכותית", "AI", "OpenAI", "GPT", "ChatGPT", "אפל", "גוגל", "מטא", "מיקרוסופט",
               "אנבידיה", "אמזון", "טסלה", "סמסונג", "אייפון", "סמארטפון", "הייטק", "סטארט", "סייבר",
               "טכנולוג", "רובוט", "שבב", "צ'יפ", "אפליקצי", "וואטסאפ", "מודל"]},
-    {"intro": "במכבי חיפה", "max": 2, "desc": False,
+    {"intro": "במכבי חיפה:", "sport": True, "max": 2, "desc": False,
      "feeds": [gnews('"מכבי חיפה" כדורגל')], "must": ["מכבי חיפה", "הירוקים"],
      "not": ["כדורסל", "יורוליג"]},
-    {"intro": "בליגת האלופות", "max": 2, "desc": False,
+    {"intro": "בליגת האלופות:", "sport": True, "max": 2, "desc": False,
      "feeds": [gnews('"ליגת האלופות" כדורגל')], "must": ["ליגת האלופות", "צ'מפיונס"],
      "not": ["כדורסל", "נשים", "FIBA", "פיב\"א", "BCL", "וירטוס", "פרדוביצה", "טנריפה", "מאלגה",
              "חולון", "יורוליג", "יורוקאפ", "כדוריד", "כדורעף"]},
-    {"intro": "ב-NBA", "max": 1, "desc": False,
+    {"intro": "ובאן בי איי, אצל דני אבדיה:", "sport": True, "max": 1, "desc": False,
      "feeds": [gnews('דני אבדיה')], "must": ["אבדיה"]},
-    {"intro": "ובעצב", "max": 2, "desc": False,
+    {"intro": "ובנימה עצובה:", "max": 2, "desc": False,
      "feeds": [gnews('"הלך לעולמו" OR "הלכה לעולמה"')],
      "must": ["הלך לעולמו", "הלכה לעולמה", "נפטר", "נפטרה"],
      # well-known people only: the title must also say who they were
@@ -68,7 +70,7 @@ SECTIONS = [
                "במאי", "השר", "ח\"כ", "ראש הממשלה", "נשיא", "כדורגלן", "מאמן", "אמן", "אמנית",
                "יוצר", "יוצרת", "מלחין", "עיתונאי", "שדרן", "קומיקאי", "רמטכ\"ל", "האלוף", "חתן פרס", "כלת פרס"],
      "not": ["תאונ", "נרצח", "נרצחה", "נדקר", "ירי", "טבע", "נהרג", "נהרגה", "פיגוע"]},
-    {"intro": "בתחבורה", "max": 1, "desc": False,
+    {"intro": "ולמי שנוסע ברכבת:", "max": 1, "desc": False,
      "feeds": [gnews('"רכבת ישראל" שיבושים OR תקלה OR השבתה')], "must": ["רכבת"]},
 ]
 
@@ -78,6 +80,8 @@ def clean(text: str) -> str:
     text = text.replace("•", ".").replace("|", ",")
     text = re.sub(r"\s+", " ", text).strip()
     text = re.sub(r"\s+\.", ".", text)
+    # Hebrew sports scores are written "0:2" for a 2-0 result; say it the way people do.
+    text = re.sub(r"\b(\d{1,2}):(\d{1,2})\b", lambda m: f"{m.group(2)} ל-{m.group(1)}", text)
     return text
 
 
@@ -152,7 +156,7 @@ def weather() -> str:
         tmax, tmin = round(d["temperature_2m_max"][0]), round(d["temperature_2m_min"][0])
         rain, code = d["precipitation_probability_max"][0] or 0, d["weathercode"][0]
         sky = next((w for codes, w in WEATHER_CODES if code in codes), "")
-        line = f"מזג האוויר היום בבאר שבע: {sky}, בין {tmin} ל-{tmax} מעלות."
+        line = f"ומזג האוויר בבאר שבע: {sky}, בין {tmin} ל-{tmax} מעלות."
         if rain >= 30:
             line += f" סיכוי לגשם של {rain} אחוז, כדאי לקחת מטריה."
         return line.replace(": ,", ":")
@@ -172,11 +176,13 @@ def build_script() -> str:
             print(f"[{sec['intro']}] failed: {exc}")
             items = []
         if items:
-            sections.append((sec["intro"], items))
+            sections.append((sec["intro"], items, sec.get("sport", False)))
 
     def render(with_desc=True, limit=None):
-        out = []
-        for intro, items in sections:
+        out, sport_started = [], False
+        for intro, items, sport in sections:
+            if sport and not sport_started:
+                intro, sport_started = "ועכשיו לספורט. " + intro, True
             its = items[:limit] if limit else items
             lines = []
             for i in its:
@@ -185,7 +191,7 @@ def build_script() -> str:
                 if with_desc and i["desc"] and i["desc"] not in i["title"]:
                     s += " " + i["desc"]
                 lines.append(s)
-            out.append(f"{intro}: " + " ".join(lines))
+            out.append(f"{intro} " + " ".join(lines))
         return out
 
     # Shrink until it fits about two minutes: drop summaries, then keep fewer items per section.
@@ -196,18 +202,41 @@ def build_script() -> str:
     while body and sum(len(b) for b in body) > MAX_CHARS:
         body.pop()  # last resort: drop the lowest-priority section
 
-    intro = f"בוקר טוב. זה התדריך שלך ליום {WEEKDAYS[today.weekday()]}, {today.day} ב{MONTHS[today.month - 1]}."
+    intro = f"בוקר טוב! הנה מה שחשוב לדעת היום, יום {WEEKDAYS[today.weekday()]}, {today.day} ב{MONTHS[today.month - 1]}."
     parts = [intro] + body
     w = weather()
     if w:
         parts.append(w)
-    parts.append("יום טוב.")
+    parts.append("זהו להבוקר. שיהיה לך יום מעולה!")
     return "\n\n".join(parts)
+
+
+def add_niqqud(text: str) -> str:
+    """Vocalize the Hebrew with Dicta's open model so the voice pronounces words correctly."""
+    try:
+        from transformers import AutoModel, AutoTokenizer
+        name = "dicta-il/dictabert-large-char-menaked"
+        tok = AutoTokenizer.from_pretrained(name)
+        model = AutoModel.from_pretrained(name, trust_remote_code=True)
+        model.eval()
+        out_paras = []
+        for para in text.split("\n\n"):
+            sents = [x for x in re.split(r"(?<=[.!?:])\s+", para) if x.strip()]
+            done = model.predict(sents, tok)
+            out_paras.append(" ".join(d if isinstance(d, str) else str(d) for d in done))
+        result = "\n\n".join(out_paras)
+        # sanity check: keep the plain text if something looks off
+        if len(re.sub(r"[\u0591-\u05C7]", "", result)) < 0.8 * len(text):
+            raise ValueError("niqqud output too short")
+        return result
+    except Exception as exc:
+        print("niqqud failed, using plain text:", exc)
+        return text
 
 
 async def synthesize(text: str, path: str):
     import edge_tts
-    await edge_tts.Communicate(text, VOICE).save(path)
+    await edge_tts.Communicate(text, VOICE, rate=RATE).save(path)
 
 
 def main():
@@ -222,7 +251,9 @@ def main():
     now_utc = dt.datetime.now(dt.timezone.utc)
     stamp = now_utc.strftime("%Y%m%d-%H%M")
     name = f"briefing-{stamp}.mp3"
-    asyncio.run(synthesize(script, os.path.join(DOCS, "audio", name)))
+    spoken = add_niqqud(script) if NIQQUD else script
+    print("----- spoken (with niqqud) -----\n" + spoken)
+    asyncio.run(synthesize(spoken, os.path.join(DOCS, "audio", name)))
 
     for old in sorted(glob.glob(os.path.join(DOCS, "audio", "briefing-*.mp3")))[:-3]:
         os.remove(old)
@@ -240,6 +271,8 @@ def main():
         json.dump(feed, f, ensure_ascii=False, indent=2)
     with open(os.path.join(DOCS, "script.txt"), "w", encoding="utf-8") as f:
         f.write(script)
+    with open(os.path.join(DOCS, "script-niqqud.txt"), "w", encoding="utf-8") as f:
+        f.write(spoken)
     print("feed:", json.dumps(feed, ensure_ascii=False))
 
 

@@ -1,93 +1,191 @@
-"""Build a daily Hebrew N12 news briefing as an MP3 plus an Alexa Flash Briefing feed.
+"""Build a personal daily Hebrew news briefing (about 2 minutes) as an MP3 plus an Alexa Flash Briefing feed.
 
 Runs on GitHub Actions. Output goes to docs/ (served by GitHub Pages):
   docs/feed.json            - the Flash Briefing feed Alexa reads
   docs/audio/briefing-*.mp3 - today's recording (older ones are removed)
+  docs/script.txt           - the text that was read
 """
 
 import asyncio
 import datetime as dt
+import difflib
 import glob
 import html
 import json
 import os
 import re
 import sys
+import urllib.parse
+import urllib.request
 from zoneinfo import ZoneInfo
 
 import feedparser
 
-# N12 / mako news feeds, tried in order. Override with the FEED_URLS env var (comma separated).
-DEFAULT_FEEDS = [
-    "https://rcs.mako.co.il/rss/news-israel.xml",    # בארץ
-    "https://rcs.mako.co.il/rss/news-military.xml",  # פוליטי-ביטחוני
-    "https://rcs.mako.co.il/rss/news-world.xml",     # בעולם
-    "https://rcs.mako.co.il/rss/news-money.xml",     # כלכלה
-]
-PER_FEED = int(os.environ.get("PER_FEED", "3"))  # cap per section so the mix stays varied
 VOICE = os.environ.get("VOICE", "he-IL-AvriNeural")  # or he-IL-HilaNeural (female)
-MAX_ITEMS = int(os.environ.get("MAX_ITEMS", "8"))
-MAX_DESC_CHARS = 220
+# Hebrew TTS reads roughly 13-14 characters a second, so ~1,450 characters of news + intro/weather ≈ 2 minutes.
+MAX_CHARS = int(os.environ.get("MAX_CHARS", "1450"))
 TZ = ZoneInfo("Asia/Jerusalem")
 DOCS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs")
+UA = "Mozilla/5.0 (n12-alexa-briefing)"
 
 WEEKDAYS = ["שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת", "ראשון"]
 MONTHS = ["ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני", "יולי",
           "אוגוסט", "ספטמבר", "אוקטובר", "נובמבר", "דצמבר"]
 
 
+def gnews(query: str) -> str:
+    """Google News RSS search in Hebrew, last day only."""
+    q = urllib.parse.quote(f"{query} when:1d")
+    return f"https://news.google.com/rss/search?q={q}&hl=he&gl=IL&ceid=IL:he"
+
+
+# Sections in reading order. Each: intro phrase, feeds, max items, whether to read a short summary,
+# optional keywords a title must contain, optional words that disqualify a title.
+SECTIONS = [
+    {"intro": "בביטחון ובפוליטיקה", "max": 3, "desc": True,
+     "feeds": ["https://rcs.mako.co.il/rss/news-military.xml",
+               "https://rcs.mako.co.il/rss/news-israel.xml"]},
+    {"intro": "בטכנולוגיה", "max": 2, "desc": False,
+     "feeds": ["https://news.google.com/rss/headlines/section/topic/TECHNOLOGY?hl=he&gl=IL&ceid=IL:he"]},
+    {"intro": "במכבי חיפה", "max": 2, "desc": False,
+     "feeds": [gnews('"מכבי חיפה" כדורגל')], "must": ["מכבי חיפה", "הירוקים"],
+     "not": ["כדורסל", "יורוליג"]},
+    {"intro": "בליגת האלופות", "max": 2, "desc": False,
+     "feeds": [gnews('"ליגת האלופות" כדורגל')], "must": ["ליגת האלופות", "צ'מפיונס"],
+     "not": ["כדורסל", "נשים"]},
+    {"intro": "ב-NBA", "max": 1, "desc": False,
+     "feeds": [gnews('דני אבדיה')], "must": ["אבדיה"]},
+    {"intro": "ובעצב", "max": 2, "desc": False,
+     "feeds": [gnews('"הלך לעולמו" OR "הלכה לעולמה"')],
+     "must": ["הלך לעולמו", "הלכה לעולמה", "נפטר", "נפטרה"],
+     "not": ["תאונ", "נרצח", "נרצחה", "נדקר", "ירי", "טבע", "נהרג", "נהרגה", "פיגוע"]},
+    {"intro": "בתחבורה", "max": 1, "desc": False,
+     "feeds": [gnews('"רכבת ישראל" שיבושים OR תקלה OR השבתה')], "must": ["רכבת"]},
+]
+
+
 def clean(text: str) -> str:
     text = html.unescape(re.sub(r"<[^>]+>", " ", text or ""))
+    text = text.replace("•", ".").replace("|", ",")
     text = re.sub(r"\s+", " ", text).strip()
+    text = re.sub(r"\s+\.", ".", text)
     return text
 
 
-def first_sentence(text: str, limit: int) -> str:
+def strip_source(title: str, url: str) -> str:
+    # Google News titles end with " - <source>".
+    if "news.google.com" in url and " - " in title:
+        title = title.rsplit(" - ", 1)[0]
+    return title.strip()
+
+
+def short_desc(text: str, limit: int = 120) -> str:
     text = clean(text)
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    end = max(cut.rfind("."), cut.rfind("!"), cut.rfind("?"))
-    return cut[: end + 1] if end > 60 else cut.rsplit(" ", 1)[0] + "."
+    m = re.match(r"(.{15,}?[.!?])(\s|$)", text)
+    sent = m.group(1) if m else text
+    if len(sent) > limit:
+        sent = sent[:limit].rsplit(" ", 1)[0]
+    sent = sent.strip()
+    if sent and sent[-1] not in ".!?":
+        sent += "."
+    return sent
 
 
-def fetch_items():
-    feeds = [u.strip() for u in os.environ.get("FEED_URLS", "").split(",") if u.strip()] or DEFAULT_FEEDS
-    now = dt.datetime.now(dt.timezone.utc)
-    seen, items = set(), []
-    for url in feeds:
-        parsed = feedparser.parse(url, agent="Mozilla/5.0 (n12-alexa-briefing)")
-        print(f"feed {url}: status={parsed.get('status')} entries={len(parsed.entries)}")
-        picked = []
+def similar(a: str, b: str) -> bool:
+    return difflib.SequenceMatcher(None, a, b).ratio() > 0.55
+
+
+def fetch_section(sec, now, taken):
+    items = []
+    for url in sec["feeds"]:
+        parsed = feedparser.parse(url, agent=UA)
+        print(f"[{sec['intro']}] {url[:90]} status={parsed.get('status')} entries={len(parsed.entries)}")
         for e in parsed.entries:
-            title = clean(e.get("title", ""))
-            if not title or title in seen:
+            title = strip_source(clean(e.get("title", "")), url)
+            if not title:
                 continue
             ts = e.get("published_parsed") or e.get("updated_parsed")
             when = dt.datetime(*ts[:6], tzinfo=dt.timezone.utc) if ts else None
             if when and now - when > dt.timedelta(hours=24):
-                continue  # skip anything older than a day
-            seen.add(title)
-            picked.append({"title": title, "desc": e.get("summary", ""), "when": when})
-        picked.sort(key=lambda i: i["when"] or now, reverse=True)
-        items.extend(picked[:PER_FEED])
-    # Newest first across all sections.
+                continue
+            if sec.get("must") and not any(k in title for k in sec["must"]):
+                continue
+            if any(k in title for k in sec.get("not", [])):
+                continue
+            if any(similar(title, t) for t in taken) or any(similar(title, i["title"]) for i in items):
+                continue
+            desc = short_desc(e.get("summary", "")) if sec.get("desc") and "news.google.com" not in url else ""
+            items.append({"title": title, "desc": desc, "when": when})
     items.sort(key=lambda i: i["when"] or now, reverse=True)
-    return items[:MAX_ITEMS]
+    items = items[: sec["max"]]
+    taken.extend(i["title"] for i in items)
+    return items
 
 
-def build_script(items) -> str:
-    today = dt.datetime.now(TZ)
-    intro = (f"בוקר טוב. זה תדריך החדשות של N12 ליום {WEEKDAYS[today.weekday()]}, "
-             f"{today.day} ב{MONTHS[today.month - 1]}.")
-    parts = [intro]
-    for n, item in enumerate(items, 1):
-        line = item["title"].rstrip(".") + "."
-        desc = first_sentence(item["desc"], MAX_DESC_CHARS)
-        if desc and desc not in item["title"]:
-            line += " " + desc + ("" if desc[-1] in ".!?" else ".")
-        parts.append(("ובידיעה הבאה: " if n > 1 else "") + line)
-    parts.append("זה הכל להבוקר. יום טוב.")
+WEATHER_CODES = [((0,), "בהיר"), ((1, 2), "מעונן חלקית"), ((3,), "מעונן"), ((45, 48), "ערפילי"),
+                 (tuple(range(51, 68)), "גשום"), (tuple(range(71, 78)), "מושלג"),
+                 (tuple(range(80, 83)), "עם ממטרים"), ((95, 96, 99), "עם סופות רעמים")]
+
+
+def weather() -> str:
+    url = ("https://api.open-meteo.com/v1/forecast?latitude=31.25&longitude=34.79"
+           "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,weathercode"
+           "&timezone=Asia%2FJerusalem&forecast_days=1")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=20) as r:
+            d = json.load(r)["daily"]
+        tmax, tmin = round(d["temperature_2m_max"][0]), round(d["temperature_2m_min"][0])
+        rain, code = d["precipitation_probability_max"][0] or 0, d["weathercode"][0]
+        sky = next((w for codes, w in WEATHER_CODES if code in codes), "")
+        line = f"מזג האוויר היום בבאר שבע: {sky}, בין {tmin} ל-{tmax} מעלות."
+        if rain >= 30:
+            line += f" סיכוי לגשם של {rain} אחוז, כדאי לקחת מטריה."
+        return line.replace(": ,", ":")
+    except Exception as exc:  # weather is a nice-to-have
+        print("weather failed:", exc)
+        return ""
+
+
+def build_script() -> str:
+    now = dt.datetime.now(dt.timezone.utc)
+    today = now.astimezone(TZ)
+    taken, sections = [], []
+    for sec in SECTIONS:
+        try:
+            items = fetch_section(sec, now, taken)
+        except Exception as exc:
+            print(f"[{sec['intro']}] failed: {exc}")
+            items = []
+        if items:
+            sections.append((sec["intro"], items))
+
+    def render(with_desc=True, limit=None):
+        out = []
+        for intro, items in sections:
+            its = items[:limit] if limit else items
+            lines = []
+            for i in its:
+                s = i["title"].rstrip(".") + "."
+                if with_desc and i["desc"] and i["desc"] not in i["title"]:
+                    s += " " + i["desc"]
+                lines.append(s)
+            out.append(f"{intro}: " + " ".join(lines))
+        return out
+
+    # Shrink until it fits about two minutes: drop summaries, then keep fewer items per section.
+    for opts in [dict(), dict(with_desc=False), dict(with_desc=False, limit=2), dict(with_desc=False, limit=1)]:
+        body = render(**opts)
+        if sum(len(b) for b in body) <= MAX_CHARS:
+            break
+    while body and sum(len(b) for b in body) > MAX_CHARS:
+        body.pop()  # last resort: drop the lowest-priority section
+
+    intro = f"בוקר טוב. זה התדריך שלך ליום {WEEKDAYS[today.weekday()]}, {today.day} ב{MONTHS[today.month - 1]}."
+    parts = [intro] + body
+    w = weather()
+    if w:
+        parts.append(w)
+    parts.append("יום טוב.")
     return "\n\n".join(parts)
 
 
@@ -97,11 +195,10 @@ async def synthesize(text: str, path: str):
 
 
 def main():
-    items = fetch_items()
-    if not items:
-        sys.exit("No news items found - check the feed URLs in the log above.")
-    script = build_script(items)
-    print("----- script -----\n" + script + "\n------------------")
+    script = build_script()
+    print("----- script -----\n" + script + f"\n------------------ ({len(script)} chars)")
+    if len(script) < 120:
+        sys.exit("Almost nothing found - check the feed log above.")
     if os.environ.get("DRY_RUN"):
         return
 
@@ -111,7 +208,6 @@ def main():
     name = f"briefing-{stamp}.mp3"
     asyncio.run(synthesize(script, os.path.join(DOCS, "audio", name)))
 
-    # Keep only the newest 3 recordings so the repo stays small.
     for old in sorted(glob.glob(os.path.join(DOCS, "audio", "briefing-*.mp3")))[:-3]:
         os.remove(old)
 
@@ -119,7 +215,7 @@ def main():
     feed = {
         "uid": f"urn:uuid:n12-briefing-{stamp}",
         "updateDate": now_utc.strftime("%Y-%m-%dT%H:%M:%S.0Z"),
-        "titleText": "N12 morning briefing",
+        "titleText": "Morning briefing",
         "mainText": "",
         "streamUrl": f"{base}/audio/{name}",
         "redirectionUrl": "https://www.n12.co.il/",

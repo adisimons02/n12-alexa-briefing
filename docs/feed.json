@@ -1,8 +1,8 @@
 {
-  "uid": "urn:uuid:n12-briefing-20270101-0425",
-  "updateDate": "2027-01-01T04:25:39.0Z",
+  "uid": "urn:uuid:n12-briefing-20270102-0415",
+  "updateDate": "2027-01-02T04:15:24.0Z",
   "titleText": "Morning briefing",
   "mainText": "",
-  "streamUrl": "https://adisimons02.github.io/n12-alexa-briefing/audio/briefing-20270101-0425.mp3",
+  "streamUrl": "https://adisimons02.github.io/n12-alexa-briefing/audio/briefing-20270102-0415.mp3",
   "redirectionUrl": "https://www.n12.co.il/"
 }
